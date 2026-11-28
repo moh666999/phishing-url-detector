@@ -1,3 +1,7 @@
+## Disclaimer
+
+Disclaimer: This project is provided for educational purposes only. Use it only on systems you own or have explicit written authorization to test. The author assumes no liability for any misuse or damage arising from the use of this software.
+
 # Phishing URL Detector
 
 A small machine learning model that scores how likely a URL is to be a
