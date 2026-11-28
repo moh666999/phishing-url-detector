@@ -1,1 +1,7 @@
---file=/downloads/phishing-url-detector/.gitignore
+__pycache__/
+*.pyc
+*.joblib
+.venv/
+venv/
+data/
+.DS_Store
