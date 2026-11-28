@@ -1,1 +1,74 @@
---file=/downloads/phishing-url-detector/metrics.json
+{
+  "dataset": {
+    "phishing_source": "PhiUSIIL Phishing URL Dataset (UCI ML Repository #967)",
+    "legitimate_sources": [
+      "PhiUSIIL legitimate URLs (bare domains)",
+      "faizann24 `good` URLs (deep links, sample of 150,000)"
+    ],
+    "urls": {
+      "phiusiil": "https://archive.ics.uci.edu/dataset/967/phiusiil+phishing+url+dataset",
+      "faizann24": "https://github.com/faizann24/Using-machine-learning-to-detect-malicious-URLs"
+    },
+    "total_urls": 385366,
+    "phishing": 100520,
+    "legitimate": 284846,
+    "features": [
+      "url_length",
+      "hostname_length",
+      "path_length",
+      "query_length",
+      "num_dots_hostname",
+      "num_subdomains",
+      "num_hyphens_hostname",
+      "num_digits",
+      "digit_ratio",
+      "num_special_chars",
+      "num_params",
+      "url_entropy",
+      "has_ip_host",
+      "has_at_symbol",
+      "has_double_slash_path",
+      "uses_https",
+      "https_token_in_path",
+      "is_punycode",
+      "has_nondefault_port",
+      "tld_is_common",
+      "tld_length",
+      "num_suspicious_keywords",
+      "brand_in_host_but_not_domain",
+      "brand_in_path",
+      "uses_url_shortener"
+    ]
+  },
+  "split": {
+    "test_size": 0.2,
+    "stratified": true,
+    "random_state": 42
+  },
+  "model": "HistGradientBoostingClassifier(max_iter=400, learning_rate=0.1)",
+  "test_metrics": {
+    "accuracy": 0.9628,
+    "precision": 0.9463,
+    "recall": 0.9088,
+    "f1": 0.9272,
+    "roc_auc": 0.9896,
+    "confusion_matrix": {
+      "tn": 55934,
+      "fp": 1036,
+      "fn": 1833,
+      "tp": 18271
+    }
+  },
+  "top_features_by_permutation_importance": {
+    "path_length": 0.3706,
+    "uses_https": 0.2989,
+    "num_dots_hostname": 0.1888,
+    "tld_is_common": 0.0411,
+    "hostname_length": 0.0365,
+    "url_entropy": 0.0177,
+    "num_digits": 0.0166,
+    "num_hyphens_hostname": 0.0133,
+    "digit_ratio": 0.013,
+    "num_special_chars": 0.0129
+  }
+}
