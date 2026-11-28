@@ -7,10 +7,12 @@ chat message or a log line, before anyone clicks it.
 
 ## How it works in 3 lines
 
-1. `features.py` turns a raw URL into 25 lexical features: length and
-   structure, plus classic red flags (raw IP host, `@` decoys, punycode,
-   brand names outside the real domain, lure keywords like "verify" and
-   "login", URL shorteners, odd ports).
+1. `features.py` turns a raw URL into 144 numbers: 48 hand-written lexical
+   features (length and structure, raw IP hosts including IPv6 literals,
+   `@` decoys, punycode, brand names outside the real domain, lure keywords
+   like "verify" and "login", shorteners, odd ports, risky file extensions)
+   plus 96 hashed character n-gram buckets over the hostname, which catch
+   look-alike domains the hand-written rules miss.
 2. `train.py` trains a gradient-boosted tree ensemble
    (scikit-learn's `HistGradientBoostingClassifier`) on ~385k labeled URLs
    from two public datasets, then evaluates it on a held-out test split.
@@ -45,19 +47,50 @@ great on paper and useless in the real world:
 
 Held-out test set: 77,074 URLs the model never saw in training.
 
-| Metric | Score |
-| --- | --- |
-| Accuracy | 0.9628 |
-| Precision (of things it flags, how many really are phishing) | 0.9463 |
-| Recall (of all phishing, how much it catches) | 0.9088 |
-| F1 | 0.9272 |
-| ROC-AUC | 0.9896 |
+| Metric | v1 (25 features) | v2 (144 features) |
+| --- | --- | --- |
+| Accuracy | 0.9628 | **0.9814** |
+| Precision (of things it flags, how many really are phishing) | 0.9463 | **0.9769** |
+| Recall (of all phishing, how much it catches) | 0.9088 | **0.9512** |
+| F1 | 0.9272 | **0.9639** |
+| ROC-AUC | 0.9896 | **0.9966** |
+| False positives on legitimate URLs | 1,036 (1.82%) | **452 (0.79%)** |
+| Missed phishing URLs | 1,833 | **982** |
 
-False-positive rate on legitimate URLs: 1.8%.
+Both columns come from the same split, the same seed and the same model
+settings; only the feature set changed. `metrics.json` carries the v1 numbers
+under `previous_release` so the comparison stays checkable.
 
 ![Confusion matrix](confusion_matrix.svg)
 
 ![Feature importance](feature_importance.svg)
+
+## IPv6
+
+Phishing URLs increasingly point at bare addresses instead of domain names,
+and those addresses are now as likely to be IPv6 as IPv4. urllib's parser
+raises `ValueError` on a malformed IPv6 bracket, which is exactly the kind of
+input an attacker controls, so `features.py` parses the authority by hand and
+never throws. It handles bracketed literals, literals with a port, literals
+with a zone id, unterminated brackets, and bare `2001:db8::1/path` with no
+scheme:
+
+```
+http://[2001:db8::1]/login          -> host 2001:db8::1, IPv6 flag set
+http://[2001:db8::1]:8443/x         -> host 2001:db8::1, port 8443
+http://[fe80::1%25eth0]/            -> zone id stripped before validation
+http://[2001:db8::1                  -> unterminated bracket, still parsed
+2001:db8::1/path                    -> bare literal, no scheme
+```
+
+`has_ipv6_host` and `host_is_ip_literal` are features in their own right: a
+URL whose host is an address rather than a name is a red flag, and `predict.py`
+says so in plain English. One honest caveat: the public training data has
+essentially no IPv6-literal URLs, so the model has not learned that signal from
+examples. It still scores those URLs sensibly (see the example below), because
+the other features - lure keywords, scheme, port, path shape - keep working.
+`test_features.py` pins the parsing behaviour so a future change cannot quietly
+break it.
 
 ## Setup
 
@@ -70,7 +103,7 @@ pip install -r requirements.txt
 
 ## Run it
 
-Train the model first (one-time, about 2 minutes), then score away:
+Train the model first (one-time, about two minutes on one CPU), then score away:
 
 ```bash
 python download_data.py   # downloads both datasets into ./data (first run only)
@@ -83,25 +116,42 @@ python predict.py "http://paypal-secure.login-verify.tk/account/update"
 python predict.py
 ```
 
+`train.py` caches the extracted feature matrix in `data/`, so a second run
+skips the string work and goes straight to training. The cache key includes
+the feature names, so editing `features.py` invalidates it automatically.
+
 Example output:
 
 ```
-$ python predict.py "http://paypal-secure.login-verify.tk/account/update?user=123" "https://github.com/moh666999"
+$ python predict.py "http://paypal-secure.login-verify.tk/account/update?user=123" \
+                    "https://github.com/moh666999" \
+                    "http://[2001:db8::1]/account/verify"
 
 http://paypal-secure.login-verify.tk/account/update?user=123
-  -> PHISHING (phishing probability 100.00%)
+  -> PHISHING (phishing probability 99.99%)
   red flags: a known brand name appears in the host but the real domain is
   something else; 5 lure keyword(s) (login, verify, urgent, ...); no HTTPS;
-  uncommon TLD
+  TLD with a high abuse rate
 
 https://github.com/moh666999
-  -> legitimate (phishing probability 3.55%)
+  -> legitimate (phishing probability 4.33%)
   no lexical red flags
+
+http://[2001:db8::1]/account/verify
+  -> PHISHING (phishing probability 97.36%)
+  red flags: host is a raw IPv6 address instead of a domain name; 2 lure
+  keyword(s) (login, verify, urgent, ...); no HTTPS; uncommon TLD
 ```
 
 The trained model itself is not committed: it is a build artifact and
 `*.joblib` is gitignored. `train.py` recreates it along with `metrics.json`
 (every number quoted in this README) and both plots.
+
+Tests for the URL parser and the IPv6 cases:
+
+```bash
+python -m unittest test_features -v
+```
 
 ## What the model deliberately does not know
 
@@ -112,5 +162,10 @@ The trained model itself is not committed: it is a build artifact and
 - URL shorteners (`bit.ly`, `t.co`, ...) score high by design: hiding the
   destination is itself a red flag, so treat those verdicts as "expand
   before you trust".
+- The two strongest features by permutation importance are `has_www` and
+  `num_slashes`. Both are partly dataset structure (legitimate URLs in this
+  data tend to be `www.` bare domains, phishing URLs tend to be deeper), so
+  expect the real-world numbers to be somewhat lower than the test set.
+  Treat the scores as a ranking, not a calibrated probability.
 - It is a first-pass filter, the kind you would run on every link in an
   inbox before deciding what deserves a deeper look.

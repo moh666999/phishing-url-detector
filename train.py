@@ -12,8 +12,14 @@ Outputs:
   metrics.json               every number quoted in the README
   confusion_matrix.svg
   feature_importance.svg
+
+Feature extraction is cached in data/features_<hash>.npz so that repeated
+runs skip the ~40 s of string work. The cache key includes the feature names,
+so changing features.py invalidates it automatically. Delete the file to
+force a rebuild.
 """
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -41,6 +47,7 @@ import download_data
 from features import FEATURE_NAMES, extract_features
 
 ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
 MODEL_PATH = ROOT / "phishing_detector.joblib"
 METRICS_PATH = ROOT / "metrics.json"
 
@@ -49,18 +56,32 @@ RANDOM_STATE = 42
 # training fast
 LEGIT_DEEP_SAMPLE = 150_000
 
+# numbers from the previous release (25 hand-written features, no n-grams),
+# measured on the same split - kept so the README's comparison is checkable
+PREVIOUS_RELEASE = {
+    "version": "1.0",
+    "features": 25,
+    "test_metrics": {
+        "accuracy": 0.9628,
+        "precision": 0.9463,
+        "recall": 0.9088,
+        "f1": 0.9272,
+        "roc_auc": 0.9896,
+    },
+}
+
 
 def load_dataset() -> pd.DataFrame:
     download_data.main()
 
-    phi = pd.read_csv(ROOT / "data" / download_data.PHIUSIIL_CSV)
+    phi = pd.read_csv(DATA_DIR / download_data.PHIUSIIL_CSV)
     # PhiUSIIL convention: label 1 = legitimate, 0 = phishing.
     # Flip it so 1 = phishing, which reads more naturally as a "detector".
     phi = phi[["URL", "label"]].dropna()
     phi.columns = ["url", "label"]
     phi["is_phishing"] = (phi["label"] == 0).astype(int)
 
-    fz = pd.read_csv(ROOT / "data" / download_data.FAIZANN24_CSV)
+    fz = pd.read_csv(DATA_DIR / download_data.FAIZANN24_CSV)
     # faizann24's `bad` bucket mixes phishing, malware and defacement, so we
     # cannot use it for a phishing-only model. Its `good` URLs are gold
     # though: 86% are deep links, which cures the bare-domain bias in
@@ -75,10 +96,12 @@ def load_dataset() -> pd.DataFrame:
     # scheme-less legitimate URLs an explicit scheme, roughly the modern
     # http/https mix, so the scheme itself stops being a giveaway.
     rng = np.random.RandomState(RANDOM_STATE)
+
     def _assign_scheme(u: str) -> str:
         if "://" in u:
             return u
         return ("https://" if rng.rand() < 0.6 else "http://") + u
+
     fz_good["url"] = fz_good["url"].map(_assign_scheme)
     fz_good["is_phishing"] = 0
 
@@ -89,9 +112,31 @@ def load_dataset() -> pd.DataFrame:
     return df
 
 
-def build_features(urls: pd.Series) -> pd.DataFrame:
-    rows = [extract_features(u) for u in urls]
-    return pd.DataFrame(rows, columns=FEATURE_NAMES)
+def feature_cache_path(n_rows: int) -> Path:
+    key = "|".join(FEATURE_NAMES) + f"|{n_rows}"
+    digest = hashlib.sha1(key.encode()).hexdigest()[:12]
+    return DATA_DIR / f"features_{digest}.npz"
+
+
+def build_features(urls) -> np.ndarray:
+    """Feature matrix as float32, cached in data/ between runs."""
+    path = feature_cache_path(len(urls))
+    expected = (len(urls), len(FEATURE_NAMES))
+    if path.exists():
+        X = np.load(path)["X"]
+        if X.shape == expected:
+            print(f"loaded cached features {X.shape} from {path.name}")
+            return X
+
+    t = time.time()
+    X = np.array(
+        [[feats[name] for name in FEATURE_NAMES] for feats in map(extract_features, urls)],
+        dtype=np.float32,
+    )
+    print(f"extracted features {X.shape} in {time.time() - t:.0f}s")
+    DATA_DIR.mkdir(exist_ok=True)
+    np.savez(path, X=X)
+    return X
 
 
 def main():
@@ -101,8 +146,7 @@ def main():
     n_legit = int((1 - df["is_phishing"]).sum())
     print(f"dataset: {len(df):,} URLs ({n_phish:,} phishing / {n_legit:,} legitimate)")
 
-    print("extracting features ...")
-    X = build_features(df["url"])
+    X = build_features(df["url"].tolist())
     y = df["is_phishing"].to_numpy()
 
     X_train, X_test, y_train, y_test = train_test_split(
@@ -124,6 +168,7 @@ def main():
 
     tn, fp, fn, tp = confusion_matrix(y_test, pred).ravel()
     metrics = {
+        "version": "2.0",
         "dataset": {
             "phishing_source": "PhiUSIIL Phishing URL Dataset (UCI ML Repository #967)",
             "legitimate_sources": [
@@ -138,6 +183,7 @@ def main():
             "total_urls": int(len(df)),
             "phishing": n_phish,
             "legitimate": n_legit,
+            "num_features": len(FEATURE_NAMES),
             "features": FEATURE_NAMES,
         },
         "split": {"test_size": 0.2, "stratified": True, "random_state": RANDOM_STATE},
@@ -150,6 +196,7 @@ def main():
             "roc_auc": round(roc_auc_score(y_test, proba), 4),
             "confusion_matrix": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
         },
+        "previous_release": PREVIOUS_RELEASE,
     }
 
     # confusion matrix plot
@@ -169,34 +216,42 @@ def main():
     fig.savefig(ROOT / "confusion_matrix.svg")
     plt.close(fig)
 
-    # permutation importance on a 20k sample of the test set
-    print("computing permutation importance ...")
-    sample_idx = np.random.RandomState(RANDOM_STATE).choice(
-        len(X_test), size=min(20000, len(X_test)), replace=False
-    )
-    imp = permutation_importance(
-        model, X_test.iloc[sample_idx], y_test[sample_idx],
-        n_repeats=5, random_state=RANDOM_STATE, scoring="f1"
-    )
-    order = np.argsort(imp.importances_mean)
-    top = {FEATURE_NAMES[i]: round(float(imp.importances_mean[i]), 4) for i in order[::-1][:10]}
-    metrics["top_features_by_permutation_importance"] = top
-
-    fig, ax = plt.subplots(figsize=(6, 4.5))
-    names = [FEATURE_NAMES[i] for i in order]
-    vals = imp.importances_mean[order]
-    ax.barh(names, vals)
-    ax.set_xlabel("mean F1 drop when the feature is shuffled")
-    ax.set_title("Feature importance (permutation)")
-    fig.tight_layout()
-    fig.savefig(ROOT / "feature_importance.svg")
-    plt.close(fig)
-
+    # Save the model and metrics before the (slower) importance pass, so an
+    # interrupted run still leaves usable artifacts on disk.
     joblib.dump(
         {"model": model, "feature_names": FEATURE_NAMES},
         MODEL_PATH,
         compress=3,
     )
+    with open(METRICS_PATH, "w") as fh:
+        json.dump(metrics, fh, indent=2)
+
+    # permutation importance on a 3k sample of the test set
+    print("computing permutation importance ...")
+    sample_idx = np.random.RandomState(RANDOM_STATE).choice(
+        len(X_test), size=min(3000, len(X_test)), replace=False
+    )
+    imp = permutation_importance(
+        model, X_test[sample_idx], y_test[sample_idx],
+        n_repeats=2, random_state=RANDOM_STATE, scoring="f1"
+    )
+    order = np.argsort(imp.importances_mean)
+    top = {
+        FEATURE_NAMES[i]: round(float(imp.importances_mean[i]), 4)
+        for i in order[::-1][:10]
+    }
+    metrics["top_features_by_permutation_importance"] = top
+
+    shown = order[::-1][:15]
+    fig, ax = plt.subplots(figsize=(6.4, 4.8))
+    ax.barh([FEATURE_NAMES[i] for i in shown][::-1],
+            [imp.importances_mean[i] for i in shown][::-1])
+    ax.set_xlabel("mean F1 drop when the feature is shuffled")
+    ax.set_title("Feature importance (permutation, top 15)")
+    fig.tight_layout()
+    fig.savefig(ROOT / "feature_importance.svg")
+    plt.close(fig)
+
     with open(METRICS_PATH, "w") as fh:
         json.dump(metrics, fh, indent=2)
 

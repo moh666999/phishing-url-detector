@@ -2,6 +2,7 @@
 
 Usage:
   python predict.py "http://paypal-secure.example.com/verify"
+  python predict.py "http://[2001:db8::1]/account/verify"
   python predict.py url1 url2 url3
   python predict.py            # interactive: paste URLs, blank line to quit
 
@@ -12,7 +13,7 @@ import sys
 from pathlib import Path
 
 import joblib
-import pandas as pd
+import numpy as np
 
 from features import explain, extract_features
 
@@ -30,7 +31,7 @@ def load():
 
 def score(model, feature_names, url: str) -> float:
     feats = extract_features(url)
-    X = pd.DataFrame([feats], columns=feature_names)
+    X = np.array([[feats[name] for name in feature_names]], dtype=np.float32)
     return float(model.predict_proba(X)[0, 1])
 
 
