@@ -69,6 +69,40 @@ under `previous_release` so the comparison stays checkable.
 
 ![Feature importance](feature_importance.svg)
 
+## Does the gain survive a domain-grouped split?
+
+The split above is stratified by label, so the same hostname can land in both
+training and test data, and the 96 hashed hostname n-gram buckets could score
+a URL by recognising its host rather than its shape. So the whole comparison
+was re-run grouped by registrable domain: 214,983 distinct domains, 42,997 of
+them on the test side, and no hostname on both sides. Seed 42, everything else
+identical.
+
+| Metric | v1 (25 features) | v2 (48 lexical) | v2 (48 + 96 n-grams) |
+| --- | --- | --- | --- |
+| Accuracy | 0.9526 | 0.9675 | **0.9678** |
+| Recall | 0.8555 | 0.9053 | **0.9005** |
+| False positives on legitimate URLs | 955 (1.64%) | 737 (1.26%) | **622 (1.07%)** |
+
+The improvement survives: accuracy up 1.5 points, false positives down from
+1.64% to 1.07%. It is smaller than the stratified split suggests, where the
+false-positive rate falls 56%; that is what a grouped split does to a model
+that has already seen the domains.
+
+The middle column is the honest read on the n-grams. With the lexical
+features alone, grouped accuracy is 96.75% against 96.78% with all 144: the
+n-grams buy a slightly lower false-positive rate (1.26% to 1.07%) at a
+slightly lower recall (90.5% to 90.1%). Most of the v1 to v2 gain is the
+better lexical features, not the hostname hashing.
+
+## Seed stability
+
+Every number above uses seed 42. Re-running the stratified split on seeds 42,
+1 and 2 gives v1 accuracy 96.30 / 96.18 / 96.05 (mean 96.18) and v2 98.14 /
+98.11 / 98.07 (mean 98.11); mean recall 90.6% and 95.0%; mean false-positive
+rate 1.86% and 0.78%. The spread inside a version is 0.25 points of accuracy
+or less, well under the gap between the two versions.
+
 ## IPv6
 
 Phishing URLs increasingly point at bare addresses instead of domain names,
